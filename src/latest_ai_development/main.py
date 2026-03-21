@@ -34,6 +34,14 @@ def run():
     Run the crew.
     """
     inputs = {
+        "passwords": ["123456", "qwerty123", "StrongPass!2024"],
+        "login_attempts": [
+            "10 failed logins in 1 minute",
+            "login from Kazakhstan, then 2 min later from Germany"
+        ],
+        "breach_data": [
+            "user@example.com found in leaked database"
+        ],
         "processes": [
             "unknown.exe reading keyboard input",
             "chrome.exe normal activity"

@@ -92,3 +92,34 @@ endpoint_network_task:
     }
 
   agent: endpoint_network_agent
+
+credential_security_task:
+  description: >
+    Analyze credential-related data:
+
+    Input:
+    - passwords: {passwords}
+    - login_attempts: {login_attempts}
+    - breach_data: {breach_data}
+
+    Detect:
+    1. Weak passwords (short, common, predictable)
+    2. Credential reuse across accounts
+    3. Signs of leaked credentials (present in breach data)
+    4. Brute-force or suspicious login patterns
+    5. Unusual login behavior (location/time anomalies)
+
+    Provide structured analysis.
+
+  expected_output: >
+    JSON:
+    {
+      "is_compromised": true/false,
+      "risk_score": 0-1,
+      "issues": ["weak_password", "reuse", "breach_exposure", "bruteforce"],
+      "suspicious_patterns": ["..."],
+      "reasoning": "...",
+      "recommended_action": "reset_password | enforce_mfa | monitor | allow"
+    }
+
+  agent: credential_security_agent

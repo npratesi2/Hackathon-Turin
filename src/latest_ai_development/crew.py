@@ -114,3 +114,21 @@ class LatestAiDevelopment(): # Da modificare
             verbose=True,
             # process=Process.hierarchical, # In case you wanna use that instead https://docs.crewai.com/how-to/Hierarchical/
         )
+
+    @agent
+    def credential_security_agent(self) -> Agent:
+        return Agent(
+            role="Credential Security Agent",
+            goal=(
+                "Detect weak passwords, credential leaks, reuse, and suspicious authentication behavior."
+            ),
+            backstory=(
+                "You specialize in credential security: detecting password weaknesses, leaks, "
+                "reuse across services, brute-force attempts, and abnormal login patterns."
+            ),
+            verbose=True
+        )
+
+    @task
+    def credential_security_task(self) -> Task:
+        return Task(config=self.tasks_config['credential_security_task'] )
