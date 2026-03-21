@@ -32,6 +32,22 @@ class LatestAiDevelopment(): # Da modificare
             verbose=True
         )
 
+    @agent
+    def phishing_agent(self) -> Agent:
+        return Agent(
+            role="Cybersecurity Phishing Detection Agent",
+            goal="Analyze incoming email content and detect phishing",
+            backstory="Cybersecurity specialist"
+        )
+
+    @agent
+    def security_agent(self) -> Agent:
+        return Agent(
+            role="SOC Analyst",
+            goal="Identify if activity is malicious",
+            backstory="Security expert specializing in rapid threat triage."
+        )
+
     # To learn more about structured task outputs,
     # task dependencies, and task callbacks, check out the documentation:
     # https://docs.crewai.com/concepts/tasks#overview-of-a-task

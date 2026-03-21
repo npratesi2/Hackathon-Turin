@@ -27,3 +27,27 @@ reporting_task:
     A synthetic report with the main topics, each with a section of information.
     Formatted as markdown without '```'
   agent: reporting_analyst
+
+phishing_detection_task:
+  description: >
+    Analyze the provided email (subject, body, sender).
+    Detect if it contains phishing or malicious links.
+    Extract URLs, evaluate their risk, and assign:
+    - risk_score (0-1)
+    - urgency (low, medium, high)
+    - reasoning
+  expected_output: >
+    JSON with:
+    {
+      risk_score,
+      urgency,
+      reason
+    }
+  agent: phishing_agent
+
+task:
+  description: >
+    Analyze: {item}. Is this a threat? Return ONLY: 'SAFE' or 'THREAT' followed by a short reason
+  expected_output: >
+    Short verdict string.
+  agent: security_agent

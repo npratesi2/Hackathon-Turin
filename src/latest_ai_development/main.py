@@ -6,6 +6,8 @@ import time
 from datetime import datetime
 
 from latest_ai_development.crew import LatestAiDevelopment
+from fastapi import FastAPI
+app = FastAPI()
 
 warnings.filterwarnings("ignore", category=SyntaxWarning, module="pysbd")
 
@@ -14,12 +16,26 @@ warnings.filterwarnings("ignore", category=SyntaxWarning, module="pysbd")
 # Replace with inputs you want to test with, it will automatically
 # interpolate any tasks and agents information
 
+@app.get("/")
+def root():
+    return {"status": "ok"}
+
+
+@app.post("/analyze-email")
+def analyze_email(email: dict):
+    # пока просто заглушка
+    return {
+        "received": email,
+        "message": "pipeline will be here"
+    }
+
 def run():
     """
     Run the crew.
     """
     inputs = {
         'topic': 'AI LLMs',
+        'item': "Email from: hacker@malice.com, Subject: 'Invoice Overdue', Attachment: 'invoice.exe'",
         'current_year': str(datetime.now().year)
     }
 
