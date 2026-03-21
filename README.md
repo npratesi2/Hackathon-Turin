@@ -1,31 +1,47 @@
 # AI Security Assistant
 
-AI-powered system that helps users detect phishing and unsafe actions in real time using agent-based reasoning.
+Autonomous multi-agent cybersecurity system that protects SMEs from phishing and unsafe user behavior in real time.
 
 ---
 
 ## Problem
 
-Non-technical users often:
-- click phishing links
-- trust suspicious messages
-- ignore basic security practices
+Small and medium-sized businesses (SMEs) are highly vulnerable to cyberattacks:
 
-This leads to real security risks in organizations.
+- 43% of cyberattacks target SMEs
+- 60% go out of business within 6 months after a breach
+- Most lack budget for dedicated cybersecurity teams
+
+Employees are constantly exposed to:
+- phishing emails
+- malicious links
+- social engineering
+
+SMEs cannot afford enterprise-grade protection.
 
 ---
 
 ## Solution
 
-We built a multi-agent AI system that analyzes user inputs and provides clear, actionable security advice.
+We built an autonomous multi-agent cybersecurity system that provides enterprise-level protection at SME scale.
 
 The system:
-- detects suspicious content (messages, links)
-- evaluates risk using AI agents
-- explains reasoning in simple terms
-- suggests what to do next
+- continuously monitors user inputs and activity
+- detects threats (phishing, suspicious messages, unsafe behavior)
+- analyzes risk using AI agents
+- escalates only critical decisions to a human supervisor
 
----
+This reduces noise and removes the need for a full security team.
+
+## Human in the Loop
+
+The system introduces a new role: **Agent Supervisor**
+
+- receives only high-risk alerts
+- reviews edge cases
+- makes final decisions when needed
+
+Employees are no longer responsible for security — agents handle it automatically.
 
 ## Demo
 
@@ -48,8 +64,14 @@ Risk: HIGH
 Reason: common phishing pattern (urgent reward + link)
 Advice: do not click the link
 ```
-
 ---
+
+## Value
+
+- Reduces the need for expensive cybersecurity teams
+- Protects non-technical employees automatically
+- Filters noise and highlights only critical threats
+- Makes enterprise-grade security accessible to SMEs
 
 ## Architecture
 
