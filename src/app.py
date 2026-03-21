@@ -3,6 +3,7 @@ import threading
 import queue
 import time
 import os
+import subprocess
 from pathlib import Path
 from crewai import Agent, Task, Crew
 
@@ -83,12 +84,28 @@ if 'token_safety' not in st.session_state:
         "max_events_per_minute": 8,
         "max_queue_size": 20,
     }
+if 'pending_alert_seq' not in st.session_state:
+    st.session_state.pending_alert_seq = 0
 
 
 @st.cache_resource
 def get_runtime():
     activity_queue = queue.Queue()
+    scan_queue = queue.Queue()
     result_queue = queue.Queue()
+
+    scan_config = {
+        "enabled": True,
+        "interval_seconds": 3600,
+        "last_scan_ts": 0.0,
+        "max_scan_queue_size": 5,
+    }
+
+    demo_threat_snapshot = (
+        "DEMO_FORCE_THREAT | host=demo-host | "
+        "matched_process_tokens=['keylogger', 'agenttesla'] | "
+        "suspicious_files=['C:\\Windows\\System32\\keylog.dll']"
+    )
 
     security_agent = Agent(
         role='SOC Analyst',
@@ -98,6 +115,180 @@ def get_runtime():
         verbose=True
     )
 
+    malware_scan_agent = Agent(
+        role='Endpoint Malware Hunter',
+        goal='Identify early indicators of malware or keyloggers on the host.',
+        backstory='Blue-team analyst focused on practical endpoint threat detection.',
+        llm=ACTIVE_MODEL,
+        verbose=True
+    )
+
+    brain_response_agent = Agent(
+        role='Incident Response Planner',
+        goal='Create a short, actionable containment plan from security verdicts.',
+        backstory='SOC incident responder focused on immediate containment and recovery guidance.',
+        llm=ACTIVE_MODEL,
+        verbose=True
+    )
+
+    reviewer_agent = Agent(
+        role='Plan Reviewer',
+        goal='Assess incident response plans for clarity and feasibility.',
+        backstory='Experienced SOC analyst who validates that containment actions are practical and safe.',
+        llm=ACTIVE_MODEL,
+        verbose=True,
+    )
+
+    operator_agent = Agent(
+        role='Incident Response Operator',
+        goal='Execute approved containment plans with clear actions and evidence collection.',
+        backstory='Operational responder translating plans into discrete steps and documenting outcomes.',
+        llm=ACTIVE_MODEL,
+        verbose=True,
+    )
+
+    def build_response_plan(event_data, verdict):
+        verdict_text = str(verdict)
+        task = Task(
+            description=(
+                "You are given a security event and its verdict. "
+                "Create a short protection plan with 2-3 concrete actions. "
+                "Prefer immediate containment actions such as quarantine email, "
+                "block connection, isolate host, disable account, and collect forensic evidence. "
+                "Keep it concise and operational.\n\n"
+                f"Event: {event_data}\n"
+                f"Verdict: {verdict_text}"
+            ),
+            expected_output="A concise 2-3 step protection plan.",
+            agent=brain_response_agent,
+        )
+        crew = Crew(agents=[brain_response_agent], tasks=[task])
+        plan_result = crew.kickoff()
+        return getattr(plan_result, "raw", str(plan_result))
+
+    def kickoff_agent(agent, description, expected_output):
+        task = Task(
+            description=description,
+            expected_output=expected_output,
+            agent=agent,
+        )
+        crew = Crew(agents=[agent], tasks=[task])
+        result = crew.kickoff()
+        return getattr(result, "raw", str(result))
+
+    def review_response_plan(plan_text, event_data):
+        description = (
+            "Review the proposed response plan and decide if it makes sense. "
+            "Return either APPROVE or REJECT followed by a brief rationale. "
+            f"Event data: {event_data}\nPlan: {plan_text}"
+        )
+        return kickoff_agent(
+            reviewer_agent,
+            description,
+            expected_output="APPROVE or REJECT with a short reason.",
+        )
+
+    def execute_response_plan(plan_text, event_data):
+        description = (
+            "You are an operator executing an approved incident response plan. "
+            "Summarize the discrete steps you performed, evidence collected, and any follow-on actions. "
+            f"Event data: {event_data}\nPlan: {plan_text}"
+        )
+        return kickoff_agent(
+            operator_agent,
+            description,
+            expected_output="Summary of executed steps and tangible outcomes.",
+        )
+
+    def is_review_approval(review_text):
+        normalized = (review_text or "").strip().upper()
+        return normalized.startswith("APPROVE")
+
+    def orchestrate_response_plan(event_data, verdict):
+        attempts = 0
+        context_event = event_data
+        last_review = ""
+        final_plan = None
+        while attempts < 3:
+            attempts += 1
+            final_plan = build_response_plan(context_event, verdict)
+            review_result = review_response_plan(final_plan, event_data)
+            last_review = review_result
+            if is_review_approval(review_result):
+                operator_result = execute_response_plan(final_plan, event_data)
+                return {
+                    "plan": final_plan,
+                    "review_summary": review_result,
+                    "approved": True,
+                    "human_confirmation_needed": False,
+                    "operator_result": operator_result,
+                    "attempts": attempts,
+                }
+            context_event = (
+                f"{event_data}\nReviewer feedback: {review_result}"
+            )
+        return {
+            "plan": final_plan,
+            "review_summary": last_review,
+            "approved": False,
+            "human_confirmation_needed": True,
+            "operator_result": None,
+            "attempts": attempts,
+        }
+
+    def should_generate_response_plan(verdict_text):
+        return "THREAT" in str(verdict_text).upper()
+
+    def build_system_scan_snapshot():
+        suspicious_process_tokens = [
+            "keylogger",
+            "mimikatz",
+            "powersploit",
+            "meterpreter",
+            "njrat",
+            "remcos",
+            "agenttesla",
+        ]
+
+        try:
+            if os.name == "nt":
+                process_output = subprocess.check_output(
+                    ["tasklist"],
+                    text=True,
+                    timeout=10,
+                    stderr=subprocess.STDOUT,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+            else:
+                process_output = subprocess.check_output(
+                    ["ps", "aux"],
+                    text=True,
+                    timeout=10,
+                    stderr=subprocess.STDOUT,
+                )
+        except Exception as exc:
+            process_output = f"process list unavailable: {exc}"
+
+        lowered_processes = process_output.lower()
+        matched_tokens = [
+            token for token in suspicious_process_tokens if token in lowered_processes
+        ]
+
+        suspicious_file_paths = []
+        for path in [
+            r"C:\\Windows\\System32\\keylog.dll",
+            r"C:\\ProgramData\\svchost_update.exe",
+            r"C:\\Users\\Public\\startup.vbs",
+        ]:
+            if os.path.exists(path):
+                suspicious_file_paths.append(path)
+
+        return (
+            f"host={os.getenv('COMPUTERNAME', 'unknown-host')} | "
+            f"matched_process_tokens={matched_tokens or ['none']} | "
+            f"suspicious_files={suspicious_file_paths or ['none']}"
+        )
+
     def crew_worker():
         while True:
             item = activity_queue.get()
@@ -105,32 +296,186 @@ def get_runtime():
                 if item is None:
                     return
 
+                event_id = item.get("id") if isinstance(item, dict) else None
+                payload = item.get("payload") if isinstance(item, dict) else item
+
                 task = Task(
-                    description=f"Analyze: {item}. Is this a threat? Return ONLY: 'SAFE' or 'THREAT' followed by a short reason.",
+                    description=f"Analyze: {payload}. Is this a threat? Return ONLY: 'SAFE' or 'THREAT' followed by a short reason.",
                     expected_output="Short verdict string.",
                     agent=security_agent
                 )
                 crew = Crew(agents=[security_agent], tasks=[task])
                 result = crew.kickoff()
                 verdict = getattr(result, "raw", str(result))
-                result_queue.put({"data": item, "verdict": verdict, "ts": time.time()})
+                plan_context = None
+                if should_generate_response_plan(verdict):
+                    try:
+                        plan_context = orchestrate_response_plan(payload, verdict)
+                    except Exception as plan_exc:
+                        plan_context = {
+                            "plan": None,
+                            "review_summary": f"Plan generation failed: {plan_exc}",
+                            "approved": False,
+                            "human_confirmation_needed": False,
+                            "operator_result": None,
+                            "attempts": 0,
+                        }
+                result_queue.put({
+                    "id": event_id,
+                    "data": payload,
+                    "verdict": verdict,
+                    "response_plan": plan_context["plan"] if plan_context else None,
+                    "plan_status": (
+                        "approved" if plan_context and plan_context.get("approved")
+                        else (
+                            "awaiting_human_confirmation"
+                            if plan_context and plan_context.get("human_confirmation_needed")
+                            else "skipped"
+                        )
+                    ),
+                    "review_summary": plan_context["review_summary"] if plan_context else "",
+                    "review_attempts": plan_context["attempts"] if plan_context else 0,
+                    "human_confirmation_needed": plan_context["human_confirmation_needed"] if plan_context else False,
+                    "operator_result": plan_context["operator_result"] if plan_context else None,
+                    "ts": time.time(),
+                    "pending": False,
+                })
             except Exception as exc:
-                result_queue.put({"data": item, "verdict": f"ERROR: {exc}", "ts": time.time()})
+                result_queue.put({
+                    "id": event_id if 'event_id' in locals() else None,
+                    "data": payload if 'payload' in locals() else str(item),
+                    "verdict": f"ERROR: {exc}",
+                    "response_plan": "No plan available because analysis failed.",
+                    "ts": time.time(),
+                    "pending": False,
+                })
             finally:
                 activity_queue.task_done()
 
-    thread = threading.Thread(target=crew_worker, daemon=True)
-    thread.start()
+    def scan_worker():
+        while True:
+            snapshot = scan_queue.get()
+            try:
+                if snapshot is None:
+                    return
+
+                if "DEMO_FORCE_THREAT" in snapshot:
+                    demo_verdict = "THREAT: Demo mode detected keylogger and malware indicators."
+                    plan_context = orchestrate_response_plan(snapshot, demo_verdict)
+                    result_queue.put({
+                        "data": f"Scheduled endpoint scan | {snapshot}",
+                        "verdict": demo_verdict,
+                        "response_plan": plan_context["plan"],
+                        "plan_status": (
+                            "approved" if plan_context.get("approved")
+                            else "awaiting_human_confirmation"
+                        ),
+                        "review_summary": plan_context.get("review_summary", ""),
+                        "review_attempts": plan_context.get("attempts", 0),
+                        "human_confirmation_needed": plan_context.get("human_confirmation_needed", False),
+                        "operator_result": plan_context.get("operator_result"),
+                        "ts": time.time(),
+                    })
+                    continue
+
+                task = Task(
+                    description=(
+                        "Analyze this endpoint security scan snapshot for malware/keylogger indicators: "
+                        f"{snapshot}. Return ONLY: 'SAFE' or 'THREAT' followed by a short reason."
+                    ),
+                    expected_output="Short verdict string.",
+                    agent=malware_scan_agent
+                )
+                crew = Crew(agents=[malware_scan_agent], tasks=[task])
+                result = crew.kickoff()
+                verdict = getattr(result, "raw", str(result))
+                plan_context = None
+                if should_generate_response_plan(verdict):
+                    try:
+                        plan_context = orchestrate_response_plan(snapshot, verdict)
+                    except Exception as plan_exc:
+                        plan_context = {
+                            "plan": None,
+                            "review_summary": f"Plan generation failed: {plan_exc}",
+                            "approved": False,
+                            "human_confirmation_needed": False,
+                            "operator_result": None,
+                            "attempts": 0,
+                        }
+                result_queue.put({
+                    "data": f"Scheduled endpoint scan | {snapshot}",
+                    "verdict": verdict,
+                    "response_plan": plan_context["plan"] if plan_context else None,
+                    "plan_status": (
+                        "approved" if plan_context and plan_context.get("approved")
+                        else (
+                            "awaiting_human_confirmation"
+                            if plan_context and plan_context.get("human_confirmation_needed")
+                            else "skipped"
+                        )
+                    ),
+                    "review_summary": plan_context["review_summary"] if plan_context else "",
+                    "review_attempts": plan_context["attempts"] if plan_context else 0,
+                    "human_confirmation_needed": plan_context["human_confirmation_needed"] if plan_context else False,
+                    "operator_result": plan_context["operator_result"] if plan_context else None,
+                    "ts": time.time(),
+                })
+            except Exception as exc:
+                result_queue.put({
+                    "data": f"Scheduled endpoint scan | {snapshot}",
+                    "verdict": f"ERROR: {exc}",
+                    "response_plan": "No plan available because scan analysis failed.",
+                    "ts": time.time(),
+                })
+            finally:
+                scan_queue.task_done()
+
+    def scan_scheduler():
+        while True:
+            try:
+                if not scan_config["enabled"]:
+                    time.sleep(1)
+                    continue
+
+                now_ts = time.time()
+                interval_seconds = max(5, int(scan_config["interval_seconds"]))
+                due = now_ts - scan_config["last_scan_ts"] >= interval_seconds
+
+                if due:
+                    if scan_queue.qsize() < scan_config["max_scan_queue_size"]:
+                        scan_queue.put(build_system_scan_snapshot())
+                    scan_config["last_scan_ts"] = now_ts
+                time.sleep(1)
+            except Exception:
+                time.sleep(2)
+
+    threat_thread = threading.Thread(target=crew_worker, daemon=True)
+    threat_thread.start()
+
+    scan_thread = threading.Thread(target=scan_worker, daemon=True)
+    scan_thread.start()
+
+    scheduler_thread = threading.Thread(target=scan_scheduler, daemon=True)
+    scheduler_thread.start()
 
     return {
         "activity_queue": activity_queue,
+        "scan_queue": scan_queue,
         "result_queue": result_queue,
-        "worker_thread": thread,
+        "worker_thread": threat_thread,
+        "scan_thread": scan_thread,
+        "scheduler_thread": scheduler_thread,
+        "scan_config": scan_config,
+        "build_system_scan_snapshot": build_system_scan_snapshot,
+        "demo_threat_snapshot": demo_threat_snapshot,
+        "orchestrate_response_plan": orchestrate_response_plan,
+        "execute_response_plan": execute_response_plan,
     }
 
 
 runtime = get_runtime()
 activity_queue = runtime["activity_queue"]
+scan_queue = runtime["scan_queue"]
 result_queue = runtime["result_queue"]
 
 
@@ -170,7 +515,19 @@ def guarded_enqueue(payload):
         )
         return False
 
-    activity_queue.put(payload)
+    st.session_state.pending_alert_seq += 1
+    alert_id = st.session_state.pending_alert_seq
+
+    st.session_state.alerts.insert(0, {
+        "id": alert_id,
+        "data": payload,
+        "verdict": "QUEUED: awaiting analysis",
+        "response_plan": "PENDING: awaiting response plan",
+        "ts": now_ts,
+        "pending": True,
+    })
+
+    activity_queue.put({"id": alert_id, "payload": payload})
     st.session_state.event_timestamps.append(now_ts)
     st.session_state.last_enqueue_ts = now_ts
     return True
@@ -183,7 +540,18 @@ def drain_results():
             result = result_queue.get_nowait()
         except queue.Empty:
             break
-        st.session_state.alerts.insert(0, result)
+        result_id = result.get("id")
+        replaced = False
+
+        if result_id is not None:
+            for idx, alert in enumerate(st.session_state.alerts):
+                if alert.get("id") == result_id:
+                    st.session_state.alerts[idx].update(result)
+                    replaced = True
+                    break
+
+        if not replaced:
+            st.session_state.alerts.insert(0, result)
         updates += 1
     return updates
 
@@ -196,6 +564,49 @@ col1, col2 = st.columns([1, 2])
 with col1:
     st.header("Activity Feed")
     st.caption(f"Model: {ACTIVE_MODEL}")
+
+    with st.expander("Scheduled System Scan", expanded=False):
+        scan_enabled = st.checkbox(
+            "Enable scheduled malware/keylogger scans",
+            value=runtime["scan_config"]["enabled"],
+        )
+        scan_interval_minutes = st.slider(
+            "Scan interval (minutes)",
+            min_value=1,
+            max_value=180,
+            value=max(1, int(runtime["scan_config"]["interval_seconds"] / 60)),
+        )
+
+        runtime["scan_config"]["enabled"] = scan_enabled
+        runtime["scan_config"]["interval_seconds"] = scan_interval_minutes * 60
+        runtime["scan_config"]["max_scan_queue_size"] = max(
+            1,
+            st.session_state.token_safety["max_queue_size"] // 2,
+        )
+
+        last_scan_ts = runtime["scan_config"].get("last_scan_ts", 0.0)
+        if last_scan_ts > 0:
+            ago_seconds = max(0, int(time.time() - last_scan_ts))
+            st.write(f"Last scheduled scan trigger: {ago_seconds} seconds ago")
+        else:
+            st.write("Last scheduled scan trigger: not triggered yet")
+
+        st.write(f"Pending scan queue size: {scan_queue.qsize()}")
+
+        if st.button("Run System Scan Now"):
+            if scan_queue.qsize() >= runtime["scan_config"]["max_scan_queue_size"]:
+                st.warning("Scan queue is full. Wait for pending scans to complete.")
+            else:
+                scan_queue.put(runtime["build_system_scan_snapshot"]())
+                st.success("System scan queued.")
+
+        if st.button("Run Fake Malware/Keylogger Detection"):
+            if scan_queue.qsize() >= runtime["scan_config"]["max_scan_queue_size"]:
+                st.warning("Scan queue is full. Wait for pending scans to complete.")
+            else:
+                scan_queue.put(runtime["demo_threat_snapshot"])
+                st.success("Fake compromised scan queued for demo.")
+
     with st.expander("Token Safety Controls", expanded=False):
         st.caption("Use these limits to avoid rapid token burn.")
         st.session_state.token_safety["cooldown_seconds"] = st.slider(
@@ -280,8 +691,42 @@ with col2:
     st.header("Agent Analysis")
     for alert in st.session_state.alerts:
         with st.expander(f"Alert: {alert['data'][:40]}...", expanded=True):
-            color = "red" if "THREAT" in str(alert['verdict']).upper() else "green"
+            verdict_upper = str(alert['verdict']).upper()
+            if verdict_upper.startswith("QUEUED"):
+                color = "orange"
+            elif "THREAT" in verdict_upper:
+                color = "red"
+            else:
+                color = "green"
             st.markdown(f"**Verdict:** :{color}[{alert['verdict']}]")
+            response_plan = alert.get("response_plan")
+            if response_plan:
+                st.markdown(f"**Response Plan:** {response_plan}")
+                plan_status = alert.get("plan_status")
+                if plan_status:
+                    st.caption(f"Plan status: {plan_status}")
+                review_summary = alert.get("review_summary")
+                if review_summary:
+                    st.markdown(f"**Reviewer Summary:** {review_summary}")
+                review_attempts = alert.get("review_attempts")
+                if review_attempts:
+                    st.caption(f"Reviews performed: {review_attempts}")
+                operator_result = alert.get("operator_result")
+                if operator_result:
+                    st.markdown(f"**Operator Result:** {operator_result}")
+                if alert.get("human_confirmation_needed"):
+                    if st.button(
+                        "Approve plan (human)",
+                        key=f"human_confirm_{alert.get('id')}",
+                    ):
+                        operator_result = runtime["execute_response_plan"](
+                            response_plan,
+                            alert.get("data"),
+                        )
+                        alert["operator_result"] = operator_result
+                        alert["plan_status"] = "executed-after-human-confirm"
+                        alert["human_confirmation_needed"] = False
+                        st.success("Plan executed after your confirmation.")
 
 if new_updates > 0:
     st.rerun()
