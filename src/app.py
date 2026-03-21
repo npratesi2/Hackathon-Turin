@@ -611,6 +611,7 @@ with col1:
     st.caption(f"Model: {ACTIVE_MODEL}")
 
     if st.button("Refresh Analysis"):
+        st.session_state.filter_human_alerts = False
         st.rerun()
 
     with st.expander("Scheduled System Scan", expanded=False):
@@ -734,8 +735,24 @@ with col1:
     st.info("The agent worker is running in the background.")
 
 with col2:
-    st.header("Agent Analysis")
-    for alert in st.session_state.alerts:
+    col_header, col_filter = st.columns([5, 1])
+    with col_header:
+        st.header("Agent Analysis")
+    with col_filter:
+        show_only_human_alerts = st.checkbox(
+            "Awaiting human confirmation",
+            key="filter_human_alerts",
+        )
+    alerts_to_render = st.session_state.alerts
+    if show_only_human_alerts:
+        alerts_to_render = [
+            alert for alert in st.session_state.alerts
+            if alert.get("human_confirmation_needed")
+        ]
+        if not alerts_to_render:
+            st.info("No alerts require your confirmation right now.")
+            alerts_to_render = []
+    for alert in alerts_to_render:
         with st.expander(f"Alert: {alert['data'][:40]}...", expanded=True):
             verdict_upper = str(alert['verdict']).upper()
             if verdict_upper.startswith("QUEUED"):
