@@ -61,3 +61,34 @@ task:
   expected_output: >
     Short verdict string.
   agent: security_agent
+
+endpoint_network_task:
+  description: >
+    Analyze system and network activity:
+
+    Input:
+    - processes: {processes}
+    - network_logs: {network_logs}
+    - files: {files}
+
+    Detect:
+    1. Keylogger behavior (input capture, suspicious hooks)
+    2. Malware-like processes
+    3. Network scanning (many ports/IPs)
+    4. Data exfiltration patterns
+    5. Suspicious outbound connections
+
+    Provide structured security analysis.
+
+  expected_output: >
+    JSON:
+    {
+      "is_malicious": true/false,
+      "risk_score": 0-1,
+      "threat_types": ["keylogger", "network_scanning", "malware", "exfiltration"],
+      "suspicious_indicators": ["..."],
+      "reasoning": "...",
+      "recommended_action": "isolate | monitor | allow"
+    }
+
+  agent: endpoint_network_agent

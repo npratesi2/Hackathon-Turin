@@ -65,6 +65,26 @@ class LatestAiDevelopment(): # Da modificare
     def security_task(self) -> Task:
         return Task(config=self.tasks_config['task'] )
 
+    @agent
+    def endpoint_network_agent(self) -> Agent:
+        return Agent(
+            role="Endpoint & Network Threat Detection Agent",
+            goal=(
+                "Detect suspicious endpoint behavior such as keyloggers, malware activity, "
+                "and network threats including scanning, unusual traffic patterns, and exfiltration."
+            ),
+            backstory=(
+                "You are a SOC analyst specializing in endpoint and network security. "
+                "You detect keyloggers, suspicious processes, abnormal outbound traffic, "
+                "port scanning, and lateral movement. You correlate behavior rather than relying on signatures."
+            ),
+            verbose=True
+        )
+
+    @task
+    def endpoint_network_task(self) -> Task:
+        return Task(config=self.tasks_config['endpoint_network_task'] )
+
     # To learn more about structured task outputs,
     # task dependencies, and task callbacks, check out the documentation:
     # https://docs.crewai.com/concepts/tasks#overview-of-a-task

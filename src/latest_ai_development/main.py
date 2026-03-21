@@ -34,6 +34,18 @@ def run():
     Run the crew.
     """
     inputs = {
+        "processes": [
+            "unknown.exe reading keyboard input",
+            "chrome.exe normal activity"
+        ],
+        "network_logs": [
+            "192.168.1.10 -> 100 ports scanned in 10 seconds",
+            "outbound traffic to suspicious IP 185.23.44.1"
+        ],
+        "files": [
+            "C:/temp/keylogger.dll",
+            "C:/windows/system32/normal.dll"
+        ],
         'topic': 'AI LLMs',
         'item': "Email from: hacker@malice.com, Subject: 'Invoice Overdue', Attachment: 'invoice.exe'",
         'current_year': str(datetime.now().year)
