@@ -30,19 +30,32 @@ reporting_task:
 
 phishing_detection_task:
   description: >
-    Analyze the provided email (subject, body, sender).
-    Detect if it contains phishing or malicious links.
-    Extract URLs, evaluate their risk, and assign:
-    - risk_score (0-1)
-    - urgency (low, medium, high)
-    - reasoning
+    Analyze the email:
+    - subject: {subject}
+    - sender: {sender}
+    - body: {body}
+
+    Perform:
+    1. Detect phishing or social engineering (including spear phishing)
+    2. Extract and evaluate URLs (domain reputation, suspicious patterns)
+    3. Detect credential harvesting attempts
+    4. Analyze attachments (if mentioned or implied)
+    5. Detect urgency / pressure tactics
+
+    Return structured analysis.
+
   expected_output: >
-    JSON with:
+    JSON:
     {
-      risk_score,
-      urgency,
-      reason
+      "is_phishing": true/false,
+      "risk_score": 0-1,
+      "urgency": "low|medium|high",
+      "attack_types": ["phishing", "spear_phishing", "credential_harvesting", "malicious_link", "malicious_attachment"],
+      "suspicious_elements": ["..."],
+      "reasoning": "...",
+      "recommended_action": "block | warn | allow"
     }
+
   agent: phishing_agent
 
 task:

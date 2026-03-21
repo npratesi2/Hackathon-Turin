@@ -35,9 +35,17 @@ class LatestAiDevelopment(): # Da modificare
     @agent
     def phishing_agent(self) -> Agent:
         return Agent(
-            role="Cybersecurity Phishing Detection Agent",
-            goal="Analyze incoming email content and detect phishing",
-            backstory="Cybersecurity specialist"
+            role="Advanced Phishing & Social Engineering Detection Agent",
+            goal=(
+                "Analyze emails and detect phishing, malicious links, credential harvesting attempts, "
+                "and suspicious attachments. Assign a risk score and explain reasoning."
+            ),
+            backstory=(
+                "You are an advanced SOC-level cybersecurity agent. You detect phishing attacks including "
+                "spear phishing, impersonation, malicious URLs, credential harvesting pages, and infected attachments. "
+                "You evaluate context, sender behavior, domain reputation, urgency signals, and social engineering tactics."
+            ),
+            verbose=True
         )
 
     @agent
