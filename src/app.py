@@ -147,6 +147,18 @@ def get_runtime():
         verbose=True,
     )
 
+    def parse_threat_level_from_plan(plan_text):
+        if not plan_text:
+            return "medium"
+        for line in plan_text.splitlines():
+            if "THREAT LEVEL" in line.upper():
+                if ":" in line:
+                    _, raw_level = line.split(":", 1)
+                    level = raw_level.strip().lower()
+                    if level in {"low", "medium", "high"}:
+                        return level
+        return "medium"
+
     def build_response_plan(event_data, verdict):
         verdict_text = str(verdict)
         task = Task(
@@ -155,6 +167,7 @@ def get_runtime():
                 "Create a short protection plan with 2-3 concrete actions. "
                 "Prefer immediate containment actions such as quarantine email, "
                 "block connection, isolate host, disable account, and collect forensic evidence. "
+                "Include a line that begins with 'Threat Level:' followed by low, medium, or high. "
                 "Keep it concise and operational.\n\n"
                 f"Event: {event_data}\n"
                 f"Verdict: {verdict_text}"
@@ -164,7 +177,11 @@ def get_runtime():
         )
         crew = Crew(agents=[brain_response_agent], tasks=[task])
         plan_result = crew.kickoff()
-        return getattr(plan_result, "raw", str(plan_result))
+        raw = getattr(plan_result, "raw", str(plan_result))
+        return {
+            "plan": raw,
+            "threat_level": parse_threat_level_from_plan(raw),
+        }
 
     def kickoff_agent(agent, description, expected_output):
         task = Task(
@@ -208,19 +225,35 @@ def get_runtime():
         attempts = 0
         context_event = event_data
         last_review = ""
-        final_plan = None
+        final_plan = ""
+        final_level = "medium"
         while attempts < 3:
             attempts += 1
-            final_plan = build_response_plan(context_event, verdict)
+            plan_info = build_response_plan(context_event, verdict)
+            final_plan = plan_info.get("plan")
+            final_level = plan_info.get("threat_level", "medium")
             review_result = review_response_plan(final_plan, event_data)
             last_review = review_result
             if is_review_approval(review_result):
+                if final_level == "high":
+                    return {
+                        "plan": final_plan,
+                        "threat_level": final_level,
+                        "review_summary": review_result,
+                        "approved": True,
+                        "human_confirmation_needed": True,
+                        "human_confirmation_reason": "High threat level requires human approval before execution.",
+                        "operator_result": None,
+                        "attempts": attempts,
+                    }
                 operator_result = execute_response_plan(final_plan, event_data)
                 return {
                     "plan": final_plan,
+                    "threat_level": final_level,
                     "review_summary": review_result,
                     "approved": True,
                     "human_confirmation_needed": False,
+                    "human_confirmation_reason": "",
                     "operator_result": operator_result,
                     "attempts": attempts,
                 }
@@ -229,9 +262,11 @@ def get_runtime():
             )
         return {
             "plan": final_plan,
+            "threat_level": final_level,
             "review_summary": last_review,
             "approved": False,
             "human_confirmation_needed": True,
+            "human_confirmation_reason": "Reviewer loop exhausted without approval.",
             "operator_result": None,
             "attempts": attempts,
         }
@@ -317,25 +352,28 @@ def get_runtime():
                             "review_summary": f"Plan generation failed: {plan_exc}",
                             "approved": False,
                             "human_confirmation_needed": False,
+                            "human_confirmation_reason": "",
+                            "threat_level": "unknown",
                             "operator_result": None,
                             "attempts": 0,
                         }
+                plan_status = "skipped"
+                if plan_context:
+                    if plan_context.get("human_confirmation_needed"):
+                        plan_status = "awaiting_human_confirmation"
+                    elif plan_context.get("approved"):
+                        plan_status = "approved"
                 result_queue.put({
                     "id": event_id,
                     "data": payload,
                     "verdict": verdict,
                     "response_plan": plan_context["plan"] if plan_context else None,
-                    "plan_status": (
-                        "approved" if plan_context and plan_context.get("approved")
-                        else (
-                            "awaiting_human_confirmation"
-                            if plan_context and plan_context.get("human_confirmation_needed")
-                            else "skipped"
-                        )
-                    ),
+                    "plan_status": plan_status,
                     "review_summary": plan_context["review_summary"] if plan_context else "",
                     "review_attempts": plan_context["attempts"] if plan_context else 0,
                     "human_confirmation_needed": plan_context["human_confirmation_needed"] if plan_context else False,
+                    "human_confirmation_reason": plan_context["human_confirmation_reason"] if plan_context else "",
+                    "threat_level": plan_context["threat_level"] if plan_context else "unknown",
                     "operator_result": plan_context["operator_result"] if plan_context else None,
                     "ts": time.time(),
                     "pending": False,
@@ -362,17 +400,21 @@ def get_runtime():
                 if "DEMO_FORCE_THREAT" in snapshot:
                     demo_verdict = "THREAT: Demo mode detected keylogger and malware indicators."
                     plan_context = orchestrate_response_plan(snapshot, demo_verdict)
+                    plan_status = "skipped"
+                    if plan_context.get("human_confirmation_needed"):
+                        plan_status = "awaiting_human_confirmation"
+                    elif plan_context.get("approved"):
+                        plan_status = "approved"
                     result_queue.put({
                         "data": f"Scheduled endpoint scan | {snapshot}",
                         "verdict": demo_verdict,
                         "response_plan": plan_context["plan"],
-                        "plan_status": (
-                            "approved" if plan_context.get("approved")
-                            else "awaiting_human_confirmation"
-                        ),
+                        "plan_status": plan_status,
                         "review_summary": plan_context.get("review_summary", ""),
                         "review_attempts": plan_context.get("attempts", 0),
                         "human_confirmation_needed": plan_context.get("human_confirmation_needed", False),
+                        "human_confirmation_reason": plan_context.get("human_confirmation_reason", ""),
+                        "threat_level": plan_context.get("threat_level", "unknown"),
                         "operator_result": plan_context.get("operator_result"),
                         "ts": time.time(),
                     })
@@ -399,24 +441,27 @@ def get_runtime():
                             "review_summary": f"Plan generation failed: {plan_exc}",
                             "approved": False,
                             "human_confirmation_needed": False,
+                            "human_confirmation_reason": "",
+                            "threat_level": "unknown",
                             "operator_result": None,
                             "attempts": 0,
                         }
+                plan_status = "skipped"
+                if plan_context:
+                    if plan_context.get("human_confirmation_needed"):
+                        plan_status = "awaiting_human_confirmation"
+                    elif plan_context.get("approved"):
+                        plan_status = "approved"
                 result_queue.put({
                     "data": f"Scheduled endpoint scan | {snapshot}",
                     "verdict": verdict,
                     "response_plan": plan_context["plan"] if plan_context else None,
-                    "plan_status": (
-                        "approved" if plan_context and plan_context.get("approved")
-                        else (
-                            "awaiting_human_confirmation"
-                            if plan_context and plan_context.get("human_confirmation_needed")
-                            else "skipped"
-                        )
-                    ),
+                    "plan_status": plan_status,
                     "review_summary": plan_context["review_summary"] if plan_context else "",
                     "review_attempts": plan_context["attempts"] if plan_context else 0,
                     "human_confirmation_needed": plan_context["human_confirmation_needed"] if plan_context else False,
+                    "human_confirmation_reason": plan_context["human_confirmation_reason"] if plan_context else "",
+                    "threat_level": plan_context["threat_level"] if plan_context else "unknown",
                     "operator_result": plan_context["operator_result"] if plan_context else None,
                     "ts": time.time(),
                 })
@@ -565,6 +610,9 @@ with col1:
     st.header("Activity Feed")
     st.caption(f"Model: {ACTIVE_MODEL}")
 
+    if st.button("Refresh Analysis"):
+        st.rerun()
+
     with st.expander("Scheduled System Scan", expanded=False):
         scan_enabled = st.checkbox(
             "Enable scheduled malware/keylogger scans",
@@ -684,8 +732,6 @@ with col1:
             st.success("Event submitted to analysis queue.")
     
     st.info("The agent worker is running in the background.")
-    if st.button("Refresh Analysis"):
-        st.rerun()
 
 with col2:
     st.header("Agent Analysis")
@@ -702,9 +748,15 @@ with col2:
             response_plan = alert.get("response_plan")
             if response_plan:
                 st.markdown(f"**Response Plan:** {response_plan}")
+                threat_level = alert.get("threat_level")
+                if threat_level:
+                    st.caption(f"Threat level: {threat_level}")
                 plan_status = alert.get("plan_status")
                 if plan_status:
                     st.caption(f"Plan status: {plan_status}")
+                human_reason = alert.get("human_confirmation_reason")
+                if human_reason:
+                    st.caption(human_reason)
                 review_summary = alert.get("review_summary")
                 if review_summary:
                     st.markdown(f"**Reviewer Summary:** {review_summary}")
@@ -714,19 +766,40 @@ with col2:
                 operator_result = alert.get("operator_result")
                 if operator_result:
                     st.markdown(f"**Operator Result:** {operator_result}")
-                if alert.get("human_confirmation_needed"):
-                    if st.button(
-                        "Approve plan (human)",
-                        key=f"human_confirm_{alert.get('id')}",
-                    ):
-                        operator_result = runtime["execute_response_plan"](
-                            response_plan,
-                            alert.get("data"),
-                        )
-                        alert["operator_result"] = operator_result
-                        alert["plan_status"] = "executed-after-human-confirm"
-                        alert["human_confirmation_needed"] = False
-                        st.success("Plan executed after your confirmation.")
+                if alert.get("human_confirmation_needed") and not alert.get("human_confirmation_done"):
+                    key_suffix = f"{alert.get('id') or 'noid'}_{int(alert.get('ts', time.time()) * 1000)}"
+                    col_yes, col_no = st.columns(2)
+                    with col_yes:
+                        if st.button(
+                            "Yes, execute plan",
+                            key=f"human_confirm_yes_{key_suffix}",
+                        ):
+                            operator_result = runtime["execute_response_plan"](
+                                response_plan,
+                                alert.get("data"),
+                            )
+                            alert["operator_result"] = operator_result
+                            alert["plan_status"] = "executed-after-human-approval"
+                            alert["human_confirmation_needed"] = False
+                            alert["human_confirmation_done"] = True
+                            alert["human_confirmation_action"] = "approved"
+                            alert["human_confirmation_reason"] = "Human approved execution."
+                            alert["human_confirmation_message"] = "Plan executed after your confirmation."
+                            st.success("Plan executed after your confirmation.")
+                    with col_no:
+                        if st.button(
+                            "No, hold plan",
+                            key=f"human_confirm_no_{key_suffix}",
+                        ):
+                            alert["human_confirmation_needed"] = False
+                            alert["human_confirmation_done"] = True
+                            alert["human_confirmation_action"] = "held"
+                            alert["human_confirmation_reason"] = "Human declined execution."
+                            alert["human_confirmation_message"] = "Plan held for further review."
+                            st.warning("Plan remains pending human approval.")
+                human_message = alert.get("human_confirmation_message")
+                if human_message:
+                    st.caption(human_message)
 
 if new_updates > 0:
     st.rerun()
